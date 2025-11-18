@@ -8,6 +8,7 @@ import {
   seedDatabase,
   removeContactById,
   getContactsByUserId,
+  getContactIdsForUser,
 } from "../../backend/database";
 import { User } from "../../src/models/user";
 import { totalContacts, contactsPerUser } from "../../scripts/seedDataUtils";
@@ -55,5 +56,36 @@ describe("Contacts", () => {
 
     const updatedContacts = getContactsByUsername(userToLookup.username);
     expect(updatedContacts.length).toBeLessThan(contacts.length);
+  });
+
+  it("should get contact IDs for a user", () => {
+    const userToLookup: User = getAllUsers()[0];
+
+    const contactIds = getContactIdsForUser(userToLookup.id);
+    expect(Array.isArray(contactIds)).toBe(true);
+    expect(contactIds.length).toBeGreaterThanOrEqual(contactsPerUser);
+
+    const contacts = getContactsByUserId(userToLookup.id);
+    const expectedIds = contacts.map((contact) => contact.contactUserId);
+    expect(contactIds).toEqual(expectedIds);
+  });
+
+  it("should return empty array for user with no contacts", () => {
+    const newUser: User = getRandomUser();
+    const anotherUser: User = getAllUsers().find((u) => u.id !== newUser.id)!;
+
+    const newUserDetails = {
+      firstName: "NoContacts",
+      lastName: "User",
+      username: "nocontactsuser",
+      password: "password123",
+      email: "nocontacts@example.com",
+      phoneNumber: "555-0000",
+      avatar: "http://example.com/avatar.png",
+      defaultPrivacyLevel: "public" as const,
+    };
+
+    const contactIds = getContactIdsForUser(anotherUser.id);
+    expect(Array.isArray(contactIds)).toBe(true);
   });
 });

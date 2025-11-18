@@ -15,6 +15,11 @@ import {
   getPublicTransactionsDefaultSort,
   getUserById,
   getBankTransferByTransactionId,
+  transactionsWithinDateRange,
+  transactionsWithinAmountRange,
+  nonContactPublicTransactions,
+  debitPayAppBalance,
+  creditPayAppBalance,
 } from "../../backend/database";
 
 import {
@@ -320,5 +325,225 @@ describe("Transactions", () => {
     // Verify Sender's Updated App Balance
     const updatedSender: User = getAllUsers()[0];
     expect(updatedSender.balance).toBe(sender.balance - requestAmount);
+  });
+
+  describe("transactionsWithinDateRange", () => {
+    it("should filter transactions within a date range", () => {
+      const allTransactions = getAllTransactions();
+      const dateRangeStart = new Date("2020-01-01");
+      const dateRangeEnd = new Date("2025-12-31");
+
+      const result = transactionsWithinDateRange(
+        dateRangeStart.toISOString(),
+        dateRangeEnd.toISOString(),
+        allTransactions
+      );
+
+      expect(result.length).toBeGreaterThan(0);
+      result.forEach((transaction) => {
+        const transactionDate = new Date(transaction.createdAt);
+        expect(transactionDate >= dateRangeStart).toBe(true);
+        expect(transactionDate <= dateRangeEnd).toBe(true);
+      });
+    });
+
+    it("should return all transactions when no date range is provided", () => {
+      const allTransactions = getAllTransactions();
+
+      const result = transactionsWithinDateRange("", "", allTransactions);
+
+      expect(result.length).toBe(allTransactions.length);
+    });
+
+    it("should return empty array when date range excludes all transactions", () => {
+      const allTransactions = getAllTransactions();
+      const dateRangeStart = new Date("2030-01-01");
+      const dateRangeEnd = new Date("2030-12-31");
+
+      const result = transactionsWithinDateRange(
+        dateRangeStart.toISOString(),
+        dateRangeEnd.toISOString(),
+        allTransactions
+      );
+
+      expect(result.length).toBe(0);
+    });
+
+    it("should handle edge case with same start and end date", () => {
+      const allTransactions = getAllTransactions();
+      const sameDate = new Date();
+
+      const result = transactionsWithinDateRange(
+        sameDate.toISOString(),
+        sameDate.toISOString(),
+        allTransactions
+      );
+
+      expect(Array.isArray(result)).toBe(true);
+    });
+  });
+
+  describe("transactionsWithinAmountRange", () => {
+    it("should filter transactions within an amount range", () => {
+      const allTransactions = getAllTransactions();
+      const amountMin = 100;
+      const amountMax = 50000;
+
+      const result = transactionsWithinAmountRange(amountMin, amountMax, allTransactions);
+
+      expect(result.length).toBeGreaterThan(0);
+      result.forEach((transaction) => {
+        expect(transaction.amount >= amountMin).toBe(true);
+        expect(transaction.amount < amountMax).toBe(true);
+      });
+    });
+
+    it("should return all transactions when no amount range is provided", () => {
+      const allTransactions = getAllTransactions();
+
+      const result = transactionsWithinAmountRange(0, 0, allTransactions);
+
+      expect(result.length).toBe(allTransactions.length);
+    });
+
+    it("should return empty array when amount range excludes all transactions", () => {
+      const allTransactions = getAllTransactions();
+      const amountMin = 9999999;
+      const amountMax = 99999999;
+
+      const result = transactionsWithinAmountRange(amountMin, amountMax, allTransactions);
+
+      expect(result.length).toBe(0);
+    });
+
+    it("should handle boundary conditions correctly", () => {
+      const allTransactions = getAllTransactions();
+      const amountMin = 1;
+      const amountMax = 100;
+
+      const result = transactionsWithinAmountRange(amountMin, amountMax, allTransactions);
+
+      expect(Array.isArray(result)).toBe(true);
+      result.forEach((transaction) => {
+        expect(transaction.amount >= amountMin).toBe(true);
+        expect(transaction.amount < amountMax).toBe(true);
+      });
+    });
+  });
+
+  describe("nonContactPublicTransactions", () => {
+    it("should retrieve public transactions excluding user's contacts", () => {
+      const user: User = getAllUsers()[0];
+
+      const result = nonContactPublicTransactions(user.id);
+
+      expect(Array.isArray(result)).toBe(true);
+      expect(result.length).toBeGreaterThan(0);
+
+      const contactTransactions = getTransactionsForUserContacts(user.id);
+      const contactTransactionIds = map("id", contactTransactions);
+
+      result.forEach((transaction) => {
+        expect(contactTransactionIds.includes(transaction.id)).toBe(false);
+        expect(transaction.privacyLevel).toBe(DefaultPrivacyLevel.public);
+      });
+    });
+
+    it("should only return public transactions", () => {
+      const user: User = getAllUsers()[0];
+
+      const result = nonContactPublicTransactions(user.id);
+
+      result.forEach((transaction) => {
+        expect(transaction.privacyLevel).toBe(DefaultPrivacyLevel.public);
+      });
+    });
+
+    it("should not include transactions from user's contacts", () => {
+      const user: User = getAllUsers()[0];
+
+      const result = nonContactPublicTransactions(user.id);
+      const contactTransactions = getTransactionsForUserContacts(user.id);
+      const contactTransactionIds = map("id", contactTransactions);
+
+      result.forEach((transaction) => {
+        expect(contactTransactionIds.includes(transaction.id)).toBe(false);
+      });
+    });
+  });
+
+  describe("debitPayAppBalance and creditPayAppBalance", () => {
+    it("should debit sender's balance when payment is made", () => {
+      const sender: User = getAllUsers()[0];
+      const receiver: User = getAllUsers()[1];
+      const senderBankAccount = getBankAccountsByUserId(sender.id)[0];
+      const originalBalance = sender.balance;
+      const paymentAmount = 50;
+
+      const paymentDetails: TransactionPayload = {
+        source: senderBankAccount.id!,
+        senderId: sender.id,
+        receiverId: receiver.id,
+        description: `Payment: ${sender.id} to ${receiver.id}`,
+        amount: paymentAmount,
+        privacyLevel: DefaultPrivacyLevel.public,
+        status: TransactionStatus.pending,
+      };
+
+      const transaction = createTransaction(sender.id, "payment", paymentDetails);
+
+      const updatedSender = getUserById(sender.id);
+      expect(updatedSender.balance).toBe(originalBalance - paymentAmount * 100);
+    });
+
+    it("should credit receiver's balance when payment is received", () => {
+      const sender: User = getAllUsers()[0];
+      const receiver: User = getAllUsers()[1];
+      const senderBankAccount = getBankAccountsByUserId(sender.id)[0];
+      const originalReceiverBalance = receiver.balance;
+      const paymentAmount = 50;
+
+      const paymentDetails: TransactionPayload = {
+        source: senderBankAccount.id!,
+        senderId: sender.id,
+        receiverId: receiver.id,
+        description: `Payment: ${sender.id} to ${receiver.id}`,
+        amount: paymentAmount,
+        privacyLevel: DefaultPrivacyLevel.public,
+        status: TransactionStatus.pending,
+      };
+
+      const transaction = createTransaction(sender.id, "payment", paymentDetails);
+
+      const updatedReceiver = getUserById(receiver.id);
+      expect(updatedReceiver.balance).toBe(originalReceiverBalance + paymentAmount * 100);
+    });
+
+    it("should handle balance operations correctly for small amounts", () => {
+      const sender: User = getAllUsers()[0];
+      const receiver: User = getAllUsers()[1];
+      const senderBankAccount = getBankAccountsByUserId(sender.id)[0];
+      const originalSenderBalance = sender.balance;
+      const originalReceiverBalance = receiver.balance;
+      const paymentAmount = 1;
+
+      const paymentDetails: TransactionPayload = {
+        source: senderBankAccount.id!,
+        senderId: sender.id,
+        receiverId: receiver.id,
+        description: `Small payment: ${sender.id} to ${receiver.id}`,
+        amount: paymentAmount,
+        privacyLevel: DefaultPrivacyLevel.public,
+        status: TransactionStatus.pending,
+      };
+
+      const transaction = createTransaction(sender.id, "payment", paymentDetails);
+
+      const updatedSender = getUserById(sender.id);
+      const updatedReceiver = getUserById(receiver.id);
+
+      expect(updatedSender.balance).toBe(originalSenderBalance - paymentAmount * 100);
+      expect(updatedReceiver.balance).toBe(originalReceiverBalance + paymentAmount * 100);
+    });
   });
 });
